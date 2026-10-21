@@ -131,7 +131,7 @@ class SlurmScript:
 
     def extract_env_vars_and_decide_precision(self) -> dict:
         env_var_name = "ICON4PY_FLOAT_PRECISION"
-        env_dict = {key: val for key,val in os.environ.items() if "ICON4PY" in key}
+        env_dict = {key: val for key,val in os.environ.items() if "ICON4PY" in key or key == "CUDAARCHS"}
 
         lines = self.raw_script.splitlines()
         float_precision_line = ""
