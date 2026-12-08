@@ -6,6 +6,7 @@
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import textwrap
 
@@ -117,17 +118,18 @@ class SlurmScript:
         sbatch_dict.setdefault("cpus-per-task", 16 if self.backend_xpu == "gpu" else 64)
 
 
-        defaultpartitions = {"santis": {"cpu": "debug", "gpu": "debug"},
-                             "balfrin": {"cpu": "pp-short", "gpu": "debug"},
-                             "linard": {"cpu": "pp-short", "gpu": "debug"}}
-        host = os.environ["HOSTNAME"].split("-")[0]
-        sbatch_dict.setdefault("partition", defaultpartitions[host][self.backend_xpu])
+        if self.backend_xpu not in ("cpu", "gpu"):
+            raise ValueError(f"'{self.backend_xpu}' is no valid processing unit.")
+        # Site settings come from machines/<cluster>.env (SWRAP_*, not SBATCH_*: sbatch reads those
+        # itself and they would override the template's own #SBATCH lines). Unset = SLURM's default.
+        partition = os.environ.get(f"SWRAP_PARTITION_{self.backend_xpu.upper()}", "")
+        if partition:
+            sbatch_dict.setdefault("partition", partition)
         if self.backend_xpu == "gpu":
             sbatch_dict.setdefault("gres", "gpu:1")
-        elif self.backend_xpu != "cpu":
-            raise ValueError(f"'{self.backend_xpu}' is no valid processing unit.")
-        if host == "santis":
-            sbatch_dict.setdefault("account", "cwd01")
+        account = os.environ.get("SWRAP_ACCOUNT", "")
+        if account:
+            sbatch_dict.setdefault("account", account)
         return sbatch_dict
 
     def make_sbatch_block(self, sbatch_dict: dict) -> str:
@@ -222,7 +224,8 @@ class SlurmScript:
         self.slurm_script = preamble + begin_msg + body + job_summary
         return self.slurm_script
 
-    def submit_script(self) -> None:
+    def submit_script(self) -> int:
+        """Submit; print sbatch's 'Submitted batch job <id>' on stdout. Returns 0 or a non-zero exit code."""
         if not self.slurm_script:
             self.build_slurm_script()
         try:
@@ -236,13 +239,17 @@ class SlurmScript:
                     text=True,
                     check=True,
                 )
-
-            log.info(result.stdout.strip())
-
+        except FileNotFoundError:
+            log.error("sbatch submission failed: no 'sbatch' on PATH.")
+            return 127
         except subprocess.CalledProcessError as error:
-            log.info("sbatch submission failed.")
-            log.info(f"Exit code: {error.returncode}")
-            log.info(f"Error: {error.stderr.strip()}")
+            log.error("sbatch submission failed.")
+            log.error(f"Exit code: {error.returncode}")
+            log.error(f"Error: {error.stderr.strip()}")
+            return error.returncode or 1
+
+        click.echo(result.stdout.strip())
+        return 0
 
     def save(self):
         derived_name = self.jobname_default + ".slurm"
@@ -291,6 +298,11 @@ def main(
     save: bool,
     force: bool
 ):
+    # Without a terminal nobody can answer a prompt: anything that would ask needs -f.
+    if not force and not sys.stdin.isatty() and (save or not dry_run):
+        log.error("swrap: no terminal to confirm on; use -f to submit (or to save a dry run) without asking.")
+        sys.exit(2)
+
     sls = SlurmScript(scriptname, backend, precision, dry_run)
 
     collected_logs=get_log_history()
@@ -320,9 +332,10 @@ def main(
                     do_run = True
 
         if do_run:
-            sls.submit_script()
+            rc = sls.submit_script()
             if save:
                 sls.save()
+            sys.exit(rc)
         else:
             log.info("Not run.")
 
