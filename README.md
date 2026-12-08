@@ -25,7 +25,7 @@ first use. No icon4py checkout and no uenv are needed to run swrap itself.
 
 The job's uenv comes from `SBATCH_UENV` and `SBATCH_UENV_VIEW`. Each of these and `ICON4PY_PATH` is taken, in
 decreasing priority, from the calling environment, from `machines/$CLUSTER_NAME.env`, or from the
-generic default in `swrap` (`ICON4PY_PATH=$SCRATCH/icon4py`, `icon/26.7:rc1`, view `none`).
+generic default in `swrap` (`ICON4PY_PATH=$SCRATCH/icon4py` if that directory exists, `icon/26.7:rc1`, view `none`).
 The machine is `$CLUSTER_NAME` (set on CSCS systems), else the short hostname up to the first `-`.
 To support a new machine, add `machines/<cluster>.env` (copy one of the existing files). `ICON4PY_PATH` is exported into the job like
 every `ICON4PY_*` variable; a template that needs another icon4py checkout sets `export ICON4PY_PATH=...`
@@ -55,6 +55,16 @@ Filled in only if not given in the template:
 | `partition` | `$SWRAP_PARTITION_CPU` / `$SWRAP_PARTITION_GPU` from the machine file (unset: SLURM default) |
 | `gres` | `gpu:1` for gpu backends |
 | `account` | `$SWRAP_ACCOUNT` from the machine file (unset: none) |
+
+Machine-file settings (all optional; the calling environment wins):
+
+| Variable | Effect |
+| --- | --- |
+| `SWRAP_PARTITION_CPU` / `SWRAP_PARTITION_GPU` | default partition for cpu / gpu backends |
+| `SWRAP_ACCOUNT` | default account |
+| `SWRAP_SBATCH_ARGS` | extra `sbatch` command-line arguments (shell-quoted) |
+| `SWRAP_UENV_PASSTHROUGH` | e.g. `ignore` (santis): passed as `--uenv-passthrough=...` only when the calling shell has a uenv loaded; sites that refuse sbatch from such a shell need it, older sbatch versions do not know the flag |
+| `SWRAP_ICON4PY` | `0` for jobs that are not icon4py runs: no `BACKEND*`, `ICON4PY_FLOAT_PRECISION` or other `ICON4PY_*` lines, and no `ICON4PY_PATH` default |
 
 Site settings are `SWRAP_*`, not `SBATCH_*` variables: sbatch reads `SBATCH_PARTITION` / `SBATCH_ACCOUNT` itself,
 and those would override a template's own `#SBATCH` lines.

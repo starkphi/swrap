@@ -15,11 +15,18 @@ if [[ -f "$MACHINE_ENV" ]]; then
 else
     echo "swrap: no $MACHINE_ENV, using generic defaults" >&2
 fi
-: "${ICON4PY_PATH:=$SCRATCH/icon4py}"
+# icon4py jobs (default): ICON4PY_PATH defaults to $SCRATCH/icon4py if that exists; SWRAP_ICON4PY=0 for other jobs.
+: "${SWRAP_ICON4PY:=1}"
+if [[ "$SWRAP_ICON4PY" != 0 && -z "${ICON4PY_PATH:-}" && -d "${SCRATCH:-/nonexistent}/icon4py" ]]; then
+    ICON4PY_PATH="$SCRATCH/icon4py"
+fi
 : "${SBATCH_UENV:=icon/26.7:rc1}"
 : "${SBATCH_UENV_VIEW:=none}"
 : "${SWRAP_PARTITION_CPU:=}" "${SWRAP_PARTITION_GPU:=}" "${SWRAP_ACCOUNT:=}"
-export ICON4PY_PATH SBATCH_UENV SBATCH_UENV_VIEW SWRAP_PARTITION_CPU SWRAP_PARTITION_GPU SWRAP_ACCOUNT
+: "${SWRAP_SBATCH_ARGS:=}" "${SWRAP_UENV_PASSTHROUGH:=}"
+[[ -n "${ICON4PY_PATH:-}" ]] && export ICON4PY_PATH
+export SBATCH_UENV SBATCH_UENV_VIEW SWRAP_PARTITION_CPU SWRAP_PARTITION_GPU SWRAP_ACCOUNT \
+       SWRAP_SBATCH_ARGS SWRAP_UENV_PASSTHROUGH SWRAP_ICON4PY
 
 # swrap.py declares its own dependencies (PEP 723 header); uv builds and caches a minimal venv for it
 # on first use. No icon4py checkout and no uenv is needed to *run* swrap; the job gets its uenv via #SBATCH.

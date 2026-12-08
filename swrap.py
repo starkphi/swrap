@@ -5,6 +5,7 @@
 # ///
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -96,7 +97,11 @@ class SlurmScript:
                     case _:
                         raise ValueError(f"Preamble comment '{var}' not configured.")
 
-        self.icon_env_vars: dict = self.extract_env_vars_and_decide_precision()
+        if os.environ.get("SWRAP_ICON4PY", "1") == "0":   # not an icon4py job: no backend/precision/ICON4PY_* lines
+            self.precision = self.backend = "NO"
+            self.icon_env_vars = {}
+        else:
+            self.icon_env_vars: dict = self.extract_env_vars_and_decide_precision()
         return preamble_lines
 
     def dict_from_sbatch_lines(self, lines):
@@ -137,7 +142,7 @@ class SlurmScript:
 
     def extract_env_vars_and_decide_precision(self) -> dict:
         env_var_name = "ICON4PY_FLOAT_PRECISION"
-        env_dict = {key: val for key,val in os.environ.items() if "ICON4PY" in key or key == "CUDAARCHS"}
+        env_dict = {key: val for key,val in os.environ.items() if key.startswith("ICON4PY_") or key == "CUDAARCHS"}
 
         lines = self.raw_script.splitlines()
         float_precision_line = ""
@@ -177,7 +182,7 @@ class SlurmScript:
         #     log.info(f"Stick to swrap argument. -> 'ICON4PY_FLOAT_PRECISION={self.precision}'")
 
         # lines = [key + "=" + val for key,val in env_dict.items() if "ICON4PY" in key]
-        lines = ["export " + key + "=" + val for key,val in self.icon_env_vars.items() if "ICON4PY" in key]
+        lines = ["export " + key + "=" + val for key,val in self.icon_env_vars.items() if key.startswith("ICON4PY_")]
         if self.backend != "NO":
             lines += [f"BACKEND={self.backend}", f"BACKEND_NAME={self.backend_name}", f"BACKEND_XPU={self.backend_xpu}"]
         if lines:
@@ -224,6 +229,17 @@ class SlurmScript:
         self.slurm_script = preamble + begin_msg + body + job_summary
         return self.slurm_script
 
+    @staticmethod
+    def sbatch_args() -> list[str]:
+        """Extra sbatch command-line arguments from the machine file."""
+        args = shlex.split(os.environ.get("SWRAP_SBATCH_ARGS", ""))
+        # Some sites refuse sbatch from a shell with a uenv loaded unless told what to do with it
+        # (CSCS "passthrough"); only add the flag then, since older sbatch versions do not know it.
+        passthrough = os.environ.get("SWRAP_UENV_PASSTHROUGH", "")
+        if passthrough and (os.environ.get("UENV_MOUNT_LIST") or os.environ.get("UENV_VIEW")):
+            args.append(f"--uenv-passthrough={passthrough}")
+        return args
+
     def submit_script(self) -> int:
         """Submit; print sbatch's 'Submitted batch job <id>' on stdout. Returns 0 or a non-zero exit code."""
         if not self.slurm_script:
@@ -233,8 +249,11 @@ class SlurmScript:
                 f.write(self.slurm_script)
                 f.flush()
 
+                cmd = ["sbatch", *self.sbatch_args(), f.name]
+                if len(cmd) > 2:
+                    log.info("sbatch " + shlex.join(cmd[1:-1]))
                 result = subprocess.run(
-                    ["sbatch", f.name],
+                    cmd,
                     capture_output=True,
                     text=True,
                     check=True,
