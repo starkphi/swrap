@@ -1,0 +1,14 @@
+[project]
+name = "swrap"
+version = "0.2.0"
+description = "Turn a plain shell script into a SLURM batch script (preamble, uenv, ICON4Py variables) and submit it"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["click>=8"]
+
+[project.scripts]
+swrap = "swrap.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

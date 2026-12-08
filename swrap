@@ -1,37 +1,10 @@
 #!/usr/bin/env bash
-
+# Run swrap from this checkout: uv builds the project's venv (.venv here, pinned by uv.lock) on first use.
+# Installed alternative: uv tool install git+https://github.com/starkphi/swrap   (README "Install").
 set -euo pipefail
-
-# SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
-
-# Defaults per machine from machines/$CLUSTER_NAME.env, then the generic ones below.
-# Anything already set in the environment wins over both.
-# CLUSTER_NAME is set on CSCS systems; elsewhere use the short hostname up to the first '-' (santis-ln001 -> santis).
-CLUSTER="${CLUSTER_NAME:-$(hostname -s 2>/dev/null | cut -d- -f1)}"
-MACHINE_ENV="$SCRIPT_DIR/machines/${CLUSTER:-unknown}.env"
-if [[ -f "$MACHINE_ENV" ]]; then
-    source "$MACHINE_ENV"
-else
-    echo "swrap: no $MACHINE_ENV, using generic defaults" >&2
-fi
-# icon4py jobs (default): ICON4PY_PATH defaults to $SCRATCH/icon4py if that exists; SWRAP_ICON4PY=0 for other jobs.
-: "${SWRAP_ICON4PY:=1}"
-if [[ "$SWRAP_ICON4PY" != 0 && -z "${ICON4PY_PATH:-}" && -d "${SCRATCH:-/nonexistent}/icon4py" ]]; then
-    ICON4PY_PATH="$SCRATCH/icon4py"
-fi
-: "${SBATCH_UENV:=icon/26.7:rc1}"
-: "${SBATCH_UENV_VIEW:=none}"
-: "${SWRAP_PARTITION_CPU:=}" "${SWRAP_PARTITION_GPU:=}" "${SWRAP_ACCOUNT:=}"
-: "${SWRAP_SBATCH_ARGS:=}" "${SWRAP_UENV_PASSTHROUGH:=}"
-[[ -n "${ICON4PY_PATH:-}" ]] && export ICON4PY_PATH
-export SBATCH_UENV SBATCH_UENV_VIEW SWRAP_PARTITION_CPU SWRAP_PARTITION_GPU SWRAP_ACCOUNT \
-       SWRAP_SBATCH_ARGS SWRAP_UENV_PASSTHROUGH SWRAP_ICON4PY
-
-# swrap.py declares its own dependencies (PEP 723 header); uv builds and caches a minimal venv for it
-# on first use. No icon4py checkout and no uenv is needed to *run* swrap; the job gets its uenv via #SBATCH.
 if ! command -v uv >/dev/null 2>&1; then
     echo "swrap: needs uv: curl -LsSf https://astral.sh/uv/install.sh | sh  (https://docs.astral.sh/uv/)" >&2
     exit 1
 fi
-exec uv run --quiet --script "$SCRIPT_DIR/swrap.py" "$@"
+exec uv run --project "$SCRIPT_DIR" --locked --quiet swrap "$@"

@@ -1,11 +1,8 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.10"
-# dependencies = ["click>=8"]
-# ///
 import os
 import pathlib
 import shlex
+import socket
+from importlib import resources
 import subprocess
 import sys
 import tempfile
@@ -53,6 +50,55 @@ class StringHandler(logging.Handler):
         super().close()
 
 log, get_log_history = get_logger_incl_getter()
+
+# Used where a machine has no file (or does not set a value). No uenv: that is site-specific.
+GENERIC_DEFAULTS = {"SBATCH_UENV": "", "SBATCH_UENV_VIEW": "none", "SWRAP_ICON4PY": "1"}
+
+
+def parse_env_file(text: str) -> dict:
+    """KEY=value per line; '#' comments, optional 'export ', optional quotes."""
+    settings = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
+        if not sep or not key.strip().isidentifier():
+            raise ValueError(f"machine file: cannot read line '{raw}' (expected KEY=value)")
+        value = value.strip()
+        if value[:1] in "\"'" and value[:1] and value.endswith(value[0]) and len(value) > 1:
+            value = value[1:-1]
+        else:
+            value = value.split(" #", 1)[0].rstrip()
+        settings[key.strip()] = value
+    return settings
+
+
+def machine_files(cluster: str) -> list:
+    """Packaged file first, then the user's override (~/.config/swrap/machines/<cluster>.env)."""
+    config_home = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config")
+    return [resources.files("swrap") / "machines" / f"{cluster}.env",
+            config_home / "swrap" / "machines" / f"{cluster}.env"]
+
+
+def load_machine_settings() -> None:
+    """Fill os.environ with the machine's defaults; a variable already set in the environment wins."""
+    cluster = os.environ.get("CLUSTER_NAME") or socket.gethostname().split(".")[0].split("-")[0]
+    settings, found = dict(GENERIC_DEFAULTS), []
+    for f in machine_files(cluster):
+        if f.is_file():
+            settings.update(parse_env_file(f.read_text()))
+            found.append(str(f))
+    if not found:
+        log.warning(f"swrap: no machine file for '{cluster}' (packaged or ~/.config/swrap/machines/), using generic defaults")
+    for key, value in settings.items():
+        os.environ.setdefault(key, value)
+    if os.environ["SWRAP_ICON4PY"] != "0" and not os.environ.get("ICON4PY_PATH"):
+        default = pathlib.Path(os.environ.get("SCRATCH") or "/nonexistent") / "icon4py"
+        if default.is_dir():
+            os.environ["ICON4PY_PATH"] = str(default)
 
 class SlurmScript:
     def __init__(self, script_path, backend, precision, is_dryrun):
@@ -108,7 +154,8 @@ class SlurmScript:
         return dict(line.split("--")[1].split("=") for line in lines)
 
     def set_defaults(self, sbatch_dict: dict):
-        sbatch_dict.setdefault("uenv", os.environ["SBATCH_UENV"])
+        if os.environ.get("SBATCH_UENV"):
+            sbatch_dict.setdefault("uenv", os.environ["SBATCH_UENV"])
         view_from_env_var = os.environ.get("SBATCH_UENV_VIEW")
         if view_from_env_var == "none":
             os.environ.pop("SBATCH_UENV_VIEW", None)
@@ -317,6 +364,8 @@ def main(
     save: bool,
     force: bool
 ):
+    load_machine_settings()
+
     # Without a terminal nobody can answer a prompt: anything that would ask needs -f.
     if not force and not sys.stdin.isatty() and (save or not dry_run):
         log.error("swrap: no terminal to confirm on; use -f to submit (or to save a dry run) without asking.")

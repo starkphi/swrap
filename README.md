@@ -18,18 +18,30 @@ swrap SCRIPT [--backend=...] [--precision=...] [--dry_run] [--save] [-f/--force]
 | `--save` | write the script as `<job-name>.slurm` | off |
 | `--force` | skip confirmation prompts; **required without a terminal** (scripts, agents) | off |
 
-**Requirement: [uv](https://docs.astral.sh/uv/)** (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
-`swrap.py` declares its Python (>= 3.10) and its only dependency (`click`) in an inline script header
-(PEP 723); the `swrap` wrapper runs it with `uv run --script`, and uv builds and caches that small venv on
-first use. No icon4py checkout and no uenv are needed to run swrap itself.
+## Install
 
-The job's uenv comes from `SBATCH_UENV` and `SBATCH_UENV_VIEW`. Each of these and `ICON4PY_PATH` is taken, in
-decreasing priority, from the calling environment, from `machines/$CLUSTER_NAME.env`, or from the
-generic default in `swrap` (`ICON4PY_PATH=$SCRATCH/icon4py` if that directory exists, `icon/26.7:rc1`, view `none`).
-The machine is `$CLUSTER_NAME` (set on CSCS systems), else the short hostname up to the first `-`.
-To support a new machine, add `machines/<cluster>.env` (copy one of the existing files). `ICON4PY_PATH` is exported into the job like
-every `ICON4PY_*` variable; a template that needs another icon4py checkout sets `export ICON4PY_PATH=...`
-in its body.
+**Requirement: [uv](https://docs.astral.sh/uv/)** (`curl -LsSf https://astral.sh/uv/install.sh | sh`). swrap
+itself needs Python >= 3.10 and `click`; uv provides both, so no icon4py checkout and no uenv are needed to run it.
+
+- **As a command** (recommended): `uv tool install git+https://github.com/starkphi/swrap` puts `swrap` on PATH
+  (`~/.local/bin`); update with `uv tool upgrade swrap`. A local checkout: `uv tool install <checkout>`.
+- **From a checkout**: run `<checkout>/swrap`. The wrapper calls `uv run --project <checkout> --locked swrap`,
+  which builds `<checkout>/.venv` from `uv.lock` on first use.
+- **Reproducible**: `uv.lock` pins the dependencies; `--locked` refuses to run if `pyproject.toml` and the lock
+  disagree (after changing dependencies: `uv lock`, commit both). The first run needs network access (uv may
+  download a Python and `click`; login nodes have it, compute nodes may not), later runs use uv's cache. Where the
+  home quota is tight (e.g. santis), point `UV_CACHE_DIR` at scratch.
+
+## Machine files
+
+The machine is `$CLUSTER_NAME` (set on CSCS systems), else the short hostname up to the first `-`. Its settings come
+from `src/swrap/machines/<cluster>.env` (shipped) and then `~/.config/swrap/machines/<cluster>.env` (yours, overrides
+the shipped values; `$XDG_CONFIG_HOME` is honoured). Format: `KEY=value` per line, `#` comments. **A variable already
+set in the calling environment wins over both.** To support a new machine, copy one of the shipped files.
+
+`SBATCH_UENV` / `SBATCH_UENV_VIEW` give the job's uenv (no file: no `--uenv` line, view `none`). `ICON4PY_PATH`
+defaults to `$SCRATCH/icon4py` if that directory exists; it is exported into the job like every `ICON4PY_*` variable,
+and a template that needs another icon4py checkout sets `export ICON4PY_PATH=...` in its body.
 
 ## Template format
 
@@ -56,7 +68,7 @@ Filled in only if not given in the template:
 | `gres` | `gpu:1` for gpu backends |
 | `account` | `$SWRAP_ACCOUNT` from the machine file (unset: none) |
 
-Machine-file settings (all optional; the calling environment wins):
+Further machine-file settings (all optional; the calling environment wins):
 
 | Variable | Effect |
 | --- | --- |
