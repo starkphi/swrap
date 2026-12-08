@@ -18,13 +18,17 @@ swrap SCRIPT [--backend=...] [--precision=...] [--dry_run] [--save] [-f/--force]
 | `--save` | write the script as `<job-name>.slurm` | off |
 | `--force` | skip confirmation prompts | off |
 
-The `swrap` wrapper runs `swrap.py` inside the uenv given by `SBATCH_UENV` and
-`SBATCH_UENV_VIEW`, with the Python of `$ICON4PY_PATH/.venv`. Each variable is taken, in
+**Requirement: [uv](https://docs.astral.sh/uv/)** (`curl -LsSf https://astral.sh/uv/install.sh | sh`).
+`swrap.py` declares its Python (>= 3.10) and its only dependency (`click`) in an inline script header
+(PEP 723); the `swrap` wrapper runs it with `uv run --script`, and uv builds and caches that small venv on
+first use. No icon4py checkout and no uenv are needed to run swrap itself.
+
+The job's uenv comes from `SBATCH_UENV` and `SBATCH_UENV_VIEW`. Each of these and `ICON4PY_PATH` is taken, in
 decreasing priority, from the calling environment, from `machines/$CLUSTER_NAME.env`, or from the
 generic default in `swrap` (`ICON4PY_PATH=$SCRATCH/icon4py`, `icon/26.7:rc1`, view `none`).
-To support a new machine, add `machines/<cluster>.env`. A template that needs another icon4py
-checkout sets `export ICON4PY_PATH=...` in its body; that applies to the job, not to the Python
-that runs `swrap.py`.
+To support a new machine, add `machines/<cluster>.env`. `ICON4PY_PATH` is exported into the job like
+every `ICON4PY_*` variable; a template that needs another icon4py checkout sets `export ICON4PY_PATH=...`
+in its body.
 
 ## Template format
 

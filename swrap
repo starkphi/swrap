@@ -18,10 +18,10 @@ fi
 : "${SBATCH_UENV_VIEW:=none}"
 export ICON4PY_PATH SBATCH_UENV SBATCH_UENV_VIEW
 
-# `uenv run` refuses to nest, so reuse the session when one is already active
-if [[ -n "${UENV_MOUNT_LIST:-}${UENV_VIEW:-}" ]]; then
-    "$ICON4PY_PATH/.venv/bin/python" "$SCRIPT_DIR/swrap.py" "$@"
-else
-    uenv run $SBATCH_UENV -- "$ICON4PY_PATH/.venv/bin/python" "$SCRIPT_DIR/swrap.py" "$@"
+# swrap.py declares its own dependencies (PEP 723 header); uv builds and caches a minimal venv for it
+# on first use. No icon4py checkout and no uenv is needed to *run* swrap; the job gets its uenv via #SBATCH.
+if ! command -v uv >/dev/null 2>&1; then
+    echo "swrap: needs uv: curl -LsSf https://astral.sh/uv/install.sh | sh  (https://docs.astral.sh/uv/)" >&2
+    exit 1
 fi
-
+exec uv run --quiet --script "$SCRIPT_DIR/swrap.py" "$@"
