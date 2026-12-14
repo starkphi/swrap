@@ -1,5 +1,6 @@
 import os
 import pathlib
+import re
 import shlex
 import socket
 from importlib import resources
@@ -52,7 +53,8 @@ class StringHandler(logging.Handler):
 log, get_log_history = get_logger_incl_getter()
 
 # Used where a machine has no file (or does not set a value). No uenv: that is site-specific.
-GENERIC_DEFAULTS = {"SBATCH_UENV": "", "SBATCH_UENV_VIEW": "none", "SWRAP_ICON4PY": "1"}
+GENERIC_DEFAULTS = {"SBATCH_UENV": "", "SBATCH_UENV_VIEW": "none", "SWRAP_ICON4PY": "1",
+                    "SWRAP_CPUS_PER_TASK_GPU": "16", "SWRAP_CPUS_PER_TASK_CPU": "64"}
 
 
 def parse_env_file(text: str) -> dict:
@@ -100,8 +102,43 @@ def load_machine_settings() -> None:
         if default.is_dir():
             os.environ["ICON4PY_PATH"] = str(default)
 
+def parse_job_vars(assignments) -> dict:
+    """Job variables from the command line: KEY=VALUE (KEY a shell identifier)."""
+    job_vars = {}
+    for a in assignments:
+        key, sep, value = a.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise click.BadParameter(f"'{a}': job variables are KEY=VALUE, KEY a shell identifier")
+        job_vars[key] = value
+    return job_vars
+
+
+_VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+_CONDITION = re.compile(r"^#SBATCH\[([A-Za-z_][A-Za-z0-9_]*)=([^\]]*)\]")
+
+
+def resolve_sbatch_line(line: str, job_vars: dict):
+    """'#SBATCH[KEY=VAL] ...' applies only if job variable KEY is VAL (else None); then ${KEY} / ${KEY:-default}
+    are replaced from the job variables (not from the environment: the line must read the same on every machine)."""
+    m = _CONDITION.match(line)
+    if m:
+        if job_vars.get(m.group(1)) != m.group(2):
+            return None
+        line = "#SBATCH" + line[m.end():]
+
+    def sub(ref):
+        key, default = ref.group(1), ref.group(2)
+        if key in job_vars:
+            return job_vars[key]
+        if default is not None:
+            return default
+        raise click.UsageError(f"'{line}': job variable {key} not given (pass {key}=... or write ${{{key}:-default}})")
+    return _VAR_REF.sub(sub, line)
+
+
 class SlurmScript:
-    def __init__(self, script_path, backend, precision, is_dryrun):
+    def __init__(self, script_path, backend, precision, is_dryrun, job_vars=None):
+        self.job_vars = dict(job_vars or {})
         self.backend = backend
         self.backend_name, self.backend_xpu = backend.split("_")
         self.precision = precision
@@ -116,6 +153,8 @@ class SlurmScript:
     def prep_preamble_and_body(self) -> tuple[str, str]:
         reg_lines, preamble_lines = [],[]
         [(reg_lines, preamble_lines)[line[:7] in ["#SBATCH","#SWRAP_"]].append(line) for line in self.raw_script.split("\n")]
+        preamble_lines = [l for l in (resolve_sbatch_line(l, self.job_vars) if l.startswith("#SBATCH") else l
+                                      for l in preamble_lines) if l is not None]
         shebang = "#!/bin/bash" if reg_lines[0][:3] != "#!/" else reg_lines.pop(0)
         body = "\n".join(reg_lines)
 
@@ -127,7 +166,8 @@ class SlurmScript:
         sbatch_combined = self.set_defaults(sbatch_dict)
         sbatch_block = self.make_sbatch_block(sbatch_combined)
         icon4py_env_vars = self.get_icon4py_env_vars()
-        preamble = shebang + "\n" + sbatch_block + "\n"*3 + icon4py_env_vars
+        self.jobname = str(sbatch_combined["job-name"])
+        preamble = shebang + "\n" + sbatch_block + "\n"*3 + icon4py_env_vars + self.get_job_var_exports()
 
         return preamble, body
 
@@ -151,7 +191,16 @@ class SlurmScript:
         return preamble_lines
 
     def dict_from_sbatch_lines(self, lines):
-        return dict(line.split("--")[1].split("=") for line in lines)
+        """'#SBATCH --key=value' -> {key: value}; a later line for the same key wins; '--flag' alone -> {flag: None}."""
+        sbatch_dict = {}
+        for line in lines:
+            opt = line[len("#SBATCH"):].strip()
+            if not opt.startswith("--"):
+                raise ValueError(f"'{line}': only long options (#SBATCH --key=value) are supported")
+            key, sep, value = opt[2:].partition("=")
+            sbatch_dict.pop(key, None)   # re-insert: the block keeps the template's order of last definitions
+            sbatch_dict[key] = value if sep else None
+        return sbatch_dict
 
     def set_defaults(self, sbatch_dict: dict):
         if os.environ.get("SBATCH_UENV"):
@@ -167,7 +216,8 @@ class SlurmScript:
         sbatch_dict.setdefault("time", "00:30:00")
         sbatch_dict.setdefault("nodes", 1)
         sbatch_dict.setdefault("ntasks", 1)
-        sbatch_dict.setdefault("cpus-per-task", 16 if self.backend_xpu == "gpu" else 64)
+        sbatch_dict.setdefault("cpus-per-task", os.environ.get(f"SWRAP_CPUS_PER_TASK_{self.backend_xpu.upper()}",
+                                                               GENERIC_DEFAULTS[f"SWRAP_CPUS_PER_TASK_{self.backend_xpu.upper()}"]))
 
 
         if self.backend_xpu not in ("cpu", "gpu"):
@@ -182,10 +232,43 @@ class SlurmScript:
         account = os.environ.get("SWRAP_ACCOUNT", "")
         if account:
             sbatch_dict.setdefault("account", account)
+        if str(sbatch_dict["cpus-per-task"]) == "auto":
+            sbatch_dict["cpus-per-task"] = self.auto_cpus_per_task(sbatch_dict)
         return sbatch_dict
 
+    @staticmethod
+    def auto_cpus_per_task(sbatch_dict: dict) -> int:
+        """--cpus-per-task=auto: the partition's SLURM CPUs per node (SWRAP_CPUS_PER_NODE_<PARTITION>, else
+        SWRAP_CPUS_PER_NODE, from the machine file) divided by the tasks per node (--ntasks-per-node, else
+        ntasks / nodes rounded up)."""
+        partition = str(sbatch_dict.get("partition") or "")
+        part_key = "SWRAP_CPUS_PER_NODE_" + re.sub(r"[^A-Za-z0-9]", "_", partition).upper() if partition else ""
+        per_node = (os.environ.get(part_key) if part_key else None) or os.environ.get("SWRAP_CPUS_PER_NODE")
+        if not per_node:
+            raise click.UsageError("--cpus-per-task=auto needs SWRAP_CPUS_PER_NODE (or "
+                                   f"{part_key or 'SWRAP_CPUS_PER_NODE_<PARTITION>'}) in the machine file")
+        try:
+            per_node = int(per_node)
+            if sbatch_dict.get("ntasks-per-node") is not None:
+                tasks = int(sbatch_dict["ntasks-per-node"])
+            else:
+                nodes = int(sbatch_dict.get("nodes", 1))
+                tasks = -(-int(sbatch_dict.get("ntasks", 1)) // nodes)
+        except ValueError as e:
+            raise click.UsageError(f"--cpus-per-task=auto needs integer nodes/ntasks(-per-node) and CPUs per node: {e}")
+        if not 1 <= tasks <= per_node:
+            raise click.UsageError(f"--cpus-per-task=auto: {tasks} tasks per node, {per_node} CPUs per node")
+        log.info(f"cpus-per-task=auto: {per_node} CPUs per node / {tasks} tasks per node = {per_node // tasks}")
+        return per_node // tasks
+
     def make_sbatch_block(self, sbatch_dict: dict) -> str:
-        return "\n".join(["#SBATCH --" + key + "=" + str(value) for (key,value) in sbatch_dict.items()])
+        return "\n".join(["#SBATCH --" + key + ("" if value is None else "=" + str(value)) for (key,value) in sbatch_dict.items()])
+
+    def get_job_var_exports(self) -> str:
+        if not self.job_vars:
+            return ""
+        lines = ["# job variables (swrap command line)"] + [f"export {k}={shlex.quote(v)}" for k, v in self.job_vars.items()]
+        return "\n".join(lines) + "\n"*2
 
     def extract_env_vars_and_decide_precision(self) -> dict:
         env_var_name = "ICON4PY_FLOAT_PRECISION"
@@ -323,8 +406,9 @@ class SlurmScript:
             f.write(self.slurm_script)
         log.info(f"Saved script to '{derived_name}'")
 
-@click.command()
+@click.command(context_settings={"help_option_names": ["-h", "--help"]})
 @click.argument("scriptname")
+@click.argument("job_vars", nargs=-1, metavar="[KEY=VALUE]...")
 @click.option(
     "--precision",
     default="",
@@ -358,6 +442,7 @@ class SlurmScript:
 )
 def main(
     scriptname: str,
+    job_vars: tuple,
     backend: str,
     precision: str,
     dry_run: bool,
@@ -371,7 +456,7 @@ def main(
         log.error("swrap: no terminal to confirm on; use -f to submit (or to save a dry run) without asking.")
         sys.exit(2)
 
-    sls = SlurmScript(scriptname, backend, precision, dry_run)
+    sls = SlurmScript(scriptname, backend, precision, dry_run, parse_job_vars(job_vars))
 
     collected_logs=get_log_history()
     str_for_pager = collected_logs + f"{'#'*10} begin slurm script:{'#'*10}\n\n" + sls.slurm_script

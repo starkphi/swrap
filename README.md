@@ -7,7 +7,7 @@ Adds the `#SBATCH` preamble, ICON4Py environment variables, start/end timestamps
 ## Usage
 
 ```bash
-swrap SCRIPT [--backend=...] [--precision=...] [--dry_run] [--save] [-f/--force]
+swrap SCRIPT [KEY=VALUE ...] [--backend=...] [--precision=...] [--dry_run] [--save] [-f/--force]
 ```
 
 | Option | Values | Default |
@@ -15,7 +15,8 @@ swrap SCRIPT [--backend=...] [--precision=...] [--dry_run] [--save] [-f/--force]
 | `--backend` | `dace_cpu`, `dace_gpu`, `gtfn_cpu`, `gtfn_gpu` | `dace_cpu` |
 | `--precision` | `single`, `mixed`, `double` | `double` |
 | `--dry_run` | show generated script instead of submitting | off |
-| `--save` | write the script as `<job-name>.slurm` | off |
+| `KEY=VALUE` | job variables, see [Job variables](#job-variables) | none |
+| `--save` | write the script as `<script stem>[_<precision>][_<backend>].slurm` (one file per template: job variables do not change the name) | off |
 | `--force` | skip confirmation prompts; **required without a terminal** (scripts, agents) | off |
 
 ## Install
@@ -52,6 +53,31 @@ the generated script; everything else is kept verbatim as the job body.
 - `#SWRAP_NO_BACKEND` — do not emit `BACKEND*` variables.
 - `#SWRAP_NO_PRECISION` — do not emit `ICON4PY_FLOAT_PRECISION`.
 
+If the same option is given twice, the later line wins. Valueless options (`#SBATCH --exclusive`) are kept as they are.
+
+## Job variables
+
+`KEY=VALUE` arguments after the script (KEY a shell identifier) parameterise one template for many jobs:
+
+```bash
+swrap run_kenda.sw ARM=acc NML=kenda001 WORK=8 -f
+```
+
+- In the job, each becomes `export KEY='VALUE'` (written into the generated script, after the preamble).
+- In `#SBATCH` lines, `${KEY}` is replaced by its value and `${KEY:-default}` falls back to `default`; a `${KEY}`
+  without a default and without a value is an error. Only job variables are used here, never the calling
+  environment, so the same command produces the same preamble on every machine.
+- `#SBATCH[KEY=VALUE] --option=...` applies only if job variable `KEY` is `VALUE`; combined with "later line wins",
+  a template carries its own variants:
+
+```bash
+#SBATCH --job-name=kenda_${ARM}_w${WORK:-4}
+#SBATCH --nodes=1
+#SBATCH --ntasks=6
+#SBATCH[WORK=8] --nodes=2
+#SBATCH[WORK=8] --ntasks=10
+```
+
 ## Defaults
 
 Filled in only if not given in the template:
@@ -63,7 +89,7 @@ Filled in only if not given in the template:
 | `output` / `error` | `<job-name>_%j.out` / `.err` |
 | `time` | `00:30:00` |
 | `nodes` / `ntasks` | `1` / `1` |
-| `cpus-per-task` | `16` (gpu) / `64` (cpu) |
+| `cpus-per-task` | `$SWRAP_CPUS_PER_TASK_GPU` / `$SWRAP_CPUS_PER_TASK_CPU` from the machine file (unset: `16` / `64`); `auto`, see below |
 | `partition` | `$SWRAP_PARTITION_CPU` / `$SWRAP_PARTITION_GPU` from the machine file (unset: SLURM default) |
 | `gres` | `gpu:1` for gpu backends |
 | `account` | `$SWRAP_ACCOUNT` from the machine file (unset: none) |
@@ -76,7 +102,14 @@ Further machine-file settings (all optional; the calling environment wins):
 | `SWRAP_ACCOUNT` | default account |
 | `SWRAP_SBATCH_ARGS` | extra `sbatch` command-line arguments (shell-quoted) |
 | `SWRAP_UENV_PASSTHROUGH` | e.g. `ignore` (santis): passed as `--uenv-passthrough=...` only when the calling shell has a uenv loaded; sites that refuse sbatch from such a shell need it, older sbatch versions do not know the flag |
+| `SWRAP_CPUS_PER_TASK_CPU` / `_GPU` | default `--cpus-per-task` for cpu / gpu backends |
+| `SWRAP_CPUS_PER_NODE` | SLURM CPUs per node, used by `--cpus-per-task=auto` |
+| `SWRAP_CPUS_PER_NODE_<PARTITION>` | the same for one partition (name upper-case, non-alphanumerics as `_`), e.g. `SWRAP_CPUS_PER_NODE_POSTPROC` |
 | `SWRAP_ICON4PY` | `0` for jobs that are not icon4py runs: no `BACKEND*`, `ICON4PY_FLOAT_PRECISION` or other `ICON4PY_*` lines, and no `ICON4PY_PATH` default |
+
+`#SBATCH --cpus-per-task=auto` (in a template, or as the machine default) is replaced by the partition's CPUs per node
+divided by the tasks per node (`--ntasks-per-node`, else `ntasks / nodes` rounded up), rounded down. On santis
+(288 CPUs) 6 tasks per node give 48, 5 give 57.
 
 Site settings are `SWRAP_*`, not `SBATCH_*` variables: sbatch reads `SBATCH_PARTITION` / `SBATCH_ACCOUNT` itself,
 and those would override a template's own `#SBATCH` lines.
