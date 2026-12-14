@@ -52,6 +52,9 @@ the generated script; everything else is kept verbatim as the job body.
 - `#SBATCH --key=value` — overrides a default (see below).
 - `#SWRAP_NO_BACKEND` — do not emit `BACKEND*` variables.
 - `#SWRAP_NO_PRECISION` — do not emit `ICON4PY_FLOAT_PRECISION`.
+- `#SWRAP_NO_ICON4PY` — not an icon4py job: as `SWRAP_ICON4PY=0` (no `BACKEND*` or `ICON4PY_*` lines), for this template.
+- `#SWRAP_NO_UENV` — no `--uenv`/`--view` lines, and `SBATCH_UENV`/`SBATCH_UENV_VIEW` are not passed to sbatch: for jobs
+  that start their uenv themselves (e.g. `uenv run` per rank). An `#SBATCH --uenv`/`--view` line with it is an error.
 
 If the same option is given twice, the later line wins. Valueless options (`#SBATCH --exclusive`) are kept as they are.
 

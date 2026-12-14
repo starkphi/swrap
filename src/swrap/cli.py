@@ -172,6 +172,7 @@ class SlurmScript:
         return preamble, body
 
     def extract_swrap_and_env_vars(self, preamble_lines: list[str]) -> list[str]:
+        self.no_icon4py = self.no_uenv = False
         for k in range(len(preamble_lines), 0, -1):
             if "SWRAP" in preamble_lines[k-1]:
                 var = preamble_lines.pop(k-1)
@@ -180,10 +181,14 @@ class SlurmScript:
                         self.precision = "NO"
                     case "NO_BACKEND":
                         self.backend = "NO"
+                    case "NO_ICON4PY":   # as SWRAP_ICON4PY=0, for this template
+                        self.no_icon4py = True
+                    case "NO_UENV":      # the job starts its uenv itself (e.g. per rank): no --uenv/--view
+                        self.no_uenv = True
                     case _:
                         raise ValueError(f"Preamble comment '{var}' not configured.")
 
-        if os.environ.get("SWRAP_ICON4PY", "1") == "0":   # not an icon4py job: no backend/precision/ICON4PY_* lines
+        if self.no_icon4py or os.environ.get("SWRAP_ICON4PY", "1") == "0":   # not an icon4py job: no backend/precision/ICON4PY_* lines
             self.precision = self.backend = "NO"
             self.icon_env_vars = {}
         else:
@@ -203,7 +208,13 @@ class SlurmScript:
         return sbatch_dict
 
     def set_defaults(self, sbatch_dict: dict):
-        if os.environ.get("SBATCH_UENV"):
+        if self.no_uenv:
+            if "uenv" in sbatch_dict or "view" in sbatch_dict:
+                raise ValueError("#SWRAP_NO_UENV and an #SBATCH --uenv/--view line contradict each other")
+            # sbatch reads SBATCH_UENV / SBATCH_UENV_VIEW from the environment itself: drop them for the submit too
+            os.environ.pop("SBATCH_UENV", None)
+            os.environ.pop("SBATCH_UENV_VIEW", None)
+        elif os.environ.get("SBATCH_UENV"):
             sbatch_dict.setdefault("uenv", os.environ["SBATCH_UENV"])
         view_from_env_var = os.environ.get("SBATCH_UENV_VIEW")
         if view_from_env_var == "none":
